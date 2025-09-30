@@ -22,9 +22,9 @@
 #include "gc.h"
 #include "trace.h"
 #include <trace/events/f2fs.h>
-#include <linux/init.h>
-#include <linux/module.h>
-#include <linux/random.h>
+#include <linux/init.h> //ADD
+#include <linux/module.h> //ADD
+#include <linux/random.h> //ADD
 
 #define __reverse_ffz(x) __reverse_ffs(~(x))
 
@@ -33,18 +33,19 @@ static struct kmem_cache *discard_cmd_slab;
 static struct kmem_cache *sit_entry_set_slab;
 static struct kmem_cache *inmem_entry_slab;
 
+// ADD
 static bool __has_curseg_space(struct f2fs_sb_info *sbi,
                                struct curseg_info *curseg)
 {
   return curseg->next_blkoff < f2fs_usable_blks_in_seg(sbi,
-                                                       curseg->segno);
+                                                       curseg->segno); // 对比当前段的可用的块数和当前段的下一个块的偏移量（当前段物理容量）
 }
 
-// 防御性编程
+// 防御性编程 //ADD
 static bool __not_reach_limit(struct f2fs_sb_info *sbi,
                               struct curseg_info *curseg)
 {
-  return curseg->next_blkoff < curseg->write_limit_per_allocate;
+  return curseg->next_blkoff < curseg->write_limit_per_allocate; // 对比当前段的下一个块的偏移量和当前段的最大块数限制（写入限制阈值）
 }
 
 
@@ -147,40 +148,41 @@ found:
 }
 
 static unsigned long __find_rev_next_zero_bit(const unsigned long *addr,
-			unsigned long size, unsigned long offset)
+			unsigned long size, unsigned long offset) // 在位图中，从给定 offset 开始，按“高位优先”的顺序查找下一位为 0 的位置；找不到返回 size。
+			//典型用途：SSR 模式下，在段内位图中寻找“下一个空闲块”（0 表示空闲）。
 {
-	const unsigned long *p = addr + BIT_WORD(offset);
+	const unsigned long *p = addr + BIT_WORD(offset); // 定位到包含 offset 的那个机器字。
 	unsigned long result = size;
 	unsigned long tmp;
 
-	if (offset >= size)
+	if (offset >= size) // 如果offset大于等于size，则直接返回size
 		return size;
 
-	size -= (offset & ~(BITS_PER_LONG - 1));
-	offset %= BITS_PER_LONG;
+	size -= (offset & ~(BITS_PER_LONG - 1)); // 把“本字之前的位数”从 size 中扣除，后续 size 表示“从当前字起剩余可搜位数”。
+	offset %= BITS_PER_LONG; // 规范化为“字内偏移”，确保 offset 落在本字内部。
 
-	while (1) {
-		if (*p == ~0UL)
+	while (1) { // 遍历每个字，直到找到下一位为 0 的位置。
+		if (*p == ~0UL) // 如果本字全为 1, 无0位，则跳过。
 			goto pass;
 
-		tmp = __reverse_ulong((unsigned char *)p);
+		tmp = __reverse_ulong((unsigned char *)p); //将当前字做比特位反转，实现“高位在前”的扫描顺序（F2FS 需要从段末向段首找空洞，配合“reverse”实现“从高位开始找0”）。
 
 		if (offset)
-			tmp |= ~0UL << (BITS_PER_LONG - offset);
+			tmp |= ~0UL << (BITS_PER_LONG - offset); // 把本字开头不足 offset 个比特位的地方设置为 1。(屏蔽“字内 offset 之前”的位（在反转后，这些位位于高端），避免越界或重复搜索。)
 		if (size < BITS_PER_LONG)
-			tmp |= ~0UL >> size;
-		if (tmp != ~0UL)
+			tmp |= ~0UL >> size; // 把本字结尾不足 size 个比特位的地方设置为 1。(屏蔽“字内 size 之后”的位（在反转后，这些位位于低端），避免越界或重复搜索。)
+		if (tmp != ~0UL) // 如果 tmp 不为全 1，则说明找到了下一位为 0 的位置。
 			goto found;
 pass:
-		if (size <= BITS_PER_LONG)
+		if (size <= BITS_PER_LONG) // 如果剩余位数不足一个机器字，则结束。
 			break;
-		size -= BITS_PER_LONG;
+		size -= BITS_PER_LONG; // 把“本字之后的位数”从 size 中扣除，后续 size 表示“从下一字起剩余可搜位数”。
 		offset = 0;
 		p++;
 	}
 	return result;
 found:
-	return result - size + __reverse_ffz(tmp);
+	return result - size + __reverse_ffz(tmp); // 计算出找到的“下一位为 0 的位置”在原始位图中的实际比特位编号。
 }
 
 bool f2fs_need_SSR(struct f2fs_sb_info *sbi)
@@ -903,7 +905,7 @@ static void locate_dirty_segment(struct f2fs_sb_info *sbi, unsigned int segno)
 		__locate_dirty_segment(sbi, segno, PRE);
 		__remove_dirty_segment(sbi, segno, DIRTY);
 
-                {
+                { //ADD
                         int zone_id = GET_SEC_FROM_SEG(sbi, segno);
                         spin_lock(&sbi->sm_info->free_info->segmap_lock);
 
@@ -1714,15 +1716,22 @@ static unsigned int __wait_all_discard_cmd(struct f2fs_sb_info *sbi,
 }
 
 /* This should be covered by global mutex, &sit_i->sentry_lock */
+/*这个函数应该被全局互斥锁 &sit_i->sentry_lock 保护，因为需要等待discard bio完成，即等待discard命令完成*/
+/*
+ * sit_i->sentry_lock 是 SIT（Segment Information Table）段信息表的写锁
+ * 用于保护段信息表的并发访问
+ * 确保段信息的原子性更新
+*/
+/*等待discard bio，等待discard bio完成，即等待discard命令完成*/
 static void f2fs_wait_discard_bio(struct f2fs_sb_info *sbi, block_t blkaddr)
 {
-	struct discard_cmd_control *dcc = SM_I(sbi)->dcc_info;
-	struct discard_cmd *dc;
-	bool need_wait = false;
+	struct discard_cmd_control *dcc = SM_I(sbi)->dcc_info; // 获取discard命令控制结构体
+	struct discard_cmd *dc; // 获取discard命令
+	bool need_wait = false; // 是否需要等待
 
-	mutex_lock(&dcc->cmd_lock);
+	mutex_lock(&dcc->cmd_lock); // discard命令控制结构体的锁（用于保护discard命令的并发访问）
 	dc = (struct discard_cmd *)f2fs_lookup_rb_tree(&dcc->root,
-							NULL, blkaddr);
+							NULL, blkaddr); // 查找discard命令
 	if (dc) {
 		if (dc->state == D_PREP) {
 			__punch_discard_cmd(sbi, dc, blkaddr);
@@ -2198,134 +2207,153 @@ static void __set_sit_entry_type(struct f2fs_sb_info *sbi, int type,
 }
 
 static inline unsigned long long get_segment_mtime(struct f2fs_sb_info *sbi,
-								block_t blkaddr)
+								block_t blkaddr) // 获取指定块的修改时间（其实是获取指定段的修改时间）
 {
-	unsigned int segno = GET_SEGNO(sbi, blkaddr);
+	unsigned int segno = GET_SEGNO(sbi, blkaddr); // 获取指定块的段号
 
-	if (segno == NULL_SEGNO)
+	if (segno == NULL_SEGNO) // 如果指定块的段号为空，则返回0
 		return 0;
-	return get_seg_entry(sbi, segno)->mtime;
+	return get_seg_entry(sbi, segno)->mtime; // 获取指定段的修改时间
 }
 
 static void update_segment_mtime(struct f2fs_sb_info *sbi, block_t blkaddr,
-						unsigned long long old_mtime)
+						unsigned long long old_mtime) // 更新指定块所属段的修改时间
 {
 	struct seg_entry *se;
-	unsigned int segno = GET_SEGNO(sbi, blkaddr);
-	unsigned long long ctime = get_mtime(sbi, false);
-	unsigned long long mtime = old_mtime ? old_mtime : ctime;
+	unsigned int segno = GET_SEGNO(sbi, blkaddr); // 获取指定块的段号
+	unsigned long long ctime = get_mtime(sbi, false); // 获取当前时间
+	unsigned long long mtime = old_mtime ? old_mtime : ctime; // 获取指定块的修改时间
 
-	if (segno == NULL_SEGNO)
+	if (segno == NULL_SEGNO) // 如果指定块的段号为空，则返回
 		return;
 
-	se = get_seg_entry(sbi, segno);
+	se = get_seg_entry(sbi, segno); // 获取指定段的段信息
 
 	if (!se->mtime)
-		se->mtime = mtime;
+		se->mtime = mtime; // 如果指定段的修改时间为0，则设置为指定块的修改时间
 	else
 		se->mtime = div_u64(se->mtime * se->valid_blocks + mtime,
-						se->valid_blocks + 1);
+						se->valid_blocks + 1); // 如果指定段的修改时间不为0，则计算指定块的修改时间（取平均值）
 
 	if (ctime > SIT_I(sbi)->max_mtime)
-		SIT_I(sbi)->max_mtime = ctime;
+		SIT_I(sbi)->max_mtime = ctime; // 如果当前时间大于最大修改时间，则设置为当前时间
 }
 
-static void update_sit_entry(struct f2fs_sb_info *sbi, block_t blkaddr, int del)
+static void update_sit_entry(struct f2fs_sb_info *sbi, block_t blkaddr, int del) // 更新指定块所属段的修改时间，del：1表示新增，-1表示删除
 {
-	struct seg_entry *se;
-	unsigned int segno, offset;
-	long int new_vblocks;
-	bool exist;
+	struct seg_entry *se; // 获取指定块所属段的段信息
+	unsigned int segno, offset; // 获取指定块的段号和偏移量
+	long int new_vblocks; // 获取指定块所属段的有效块数
+	bool exist; // 获取指定块是否存在
 #ifdef CONFIG_F2FS_CHECK_FS
-	bool mir_exist;
+	bool mir_exist; // 获取指定块是否存在
 #endif
 
-	segno = GET_SEGNO(sbi, blkaddr);
+	segno = GET_SEGNO(sbi, blkaddr); // 获取指定块的段号
 
-	se = get_seg_entry(sbi, segno);
-	new_vblocks = se->valid_blocks + del;
-	offset = GET_BLKOFF_FROM_SEG0(sbi, blkaddr);
+	se = get_seg_entry(sbi, segno); // 获取指定块所属段的段信息
+	new_vblocks = se->valid_blocks + del; // 获取指定块所属段的有效块数 , del：1表示新增，-1表示删除
+	offset = GET_BLKOFF_FROM_SEG0(sbi, blkaddr); // 获取指定块的偏移量
 
 	f2fs_bug_on(sbi, (new_vblocks < 0 ||
-			(new_vblocks > f2fs_usable_blks_in_seg(sbi, segno))));
+			(new_vblocks > f2fs_usable_blks_in_seg(sbi, segno)))); // 如果段的有效块数小于0或大于段的可用块数，则报错
 
-	se->valid_blocks = new_vblocks;
+	se->valid_blocks = new_vblocks; // 更新段的有效块数
 
 	/* Update valid block bitmap */
-	if (del > 0) {
-		exist = f2fs_test_and_set_bit(offset, se->cur_valid_map);
+	/*更新有效块位图*/
+	if (del > 0) { // 如果新增
+		exist = f2fs_test_and_set_bit(offset, se->cur_valid_map); // 原子设置 cur_valid_map 对应位，返回旧值。若 exist == true，说明该位已置，属于重复分配，
 #ifdef CONFIG_F2FS_CHECK_FS
 		mir_exist = f2fs_test_and_set_bit(offset,
-						se->cur_valid_map_mir);
+						se->cur_valid_map_mir); // 原子设置 cur_valid_map_mir 对应位，返回旧值。（镜像位图同步操作，不一致则崩溃，用于调试。）
 		if (unlikely(exist != mir_exist)) {
 			f2fs_err(sbi, "Inconsistent error when setting bitmap, blk:%u, old bit:%d",
 				 blkaddr, exist);
-			f2fs_bug_on(sbi, 1);
+			f2fs_bug_on(sbi, 1); // 如果存在不一致，则崩溃。
 		}
 #endif
-		if (unlikely(exist)) {
+		if (unlikely(exist)) { // 如果位图对应位已设置，则报错
 			f2fs_err(sbi, "Bitmap was wrongly set, blk:%u",
 				 blkaddr);
-			f2fs_bug_on(sbi, 1);
-			se->valid_blocks--;
-			del = 0;
+			f2fs_bug_on(sbi, 1); // 如果位图对应位已设置，则崩溃。
+			se->valid_blocks--; // 回滚有效块数
+			del = 0; // 回滚新增
 		}
 
-		if (!f2fs_test_and_set_bit(offset, se->discard_map))
+		//discard_map：段内块的丢弃状态位图
+		//0：该块未被标记为丢弃
+		//1：该块已被标记为丢弃
+		//discard_map[offset] = 0 (未丢弃)
+		if (!f2fs_test_and_set_bit(offset, se->discard_map)) //若该位原为 0，则递减全局丢弃计数。（丢弃计数用于统计全局丢弃块数，用于垃圾回收。）
 			sbi->discard_blks--;
 
 		/*
 		 * SSR should never reuse block which is checkpointed
 		 * or newly invalidated.
 		 */
-		if (!is_sbi_flag_set(sbi, SBI_CP_DISABLED)) {
-			if (!f2fs_test_and_set_bit(offset, se->ckpt_valid_map))
+		/*
+		 * 对于 SSR 模式，不能重复使用已检查点标记或新无效的块。
+		*/
+		//ckpt_valid_map：段内块的检查点状态位图
+		//0：该块未被标记为检查点
+		//1：该块已被标记为检查点
+		if (!is_sbi_flag_set(sbi, SBI_CP_DISABLED)) { //仅在检查点启用时
+			if (!f2fs_test_and_set_bit(offset, se->ckpt_valid_map)) // 原子设置 ckpt_valid_map 对应位，返回旧值。若该位原为 0，则递增检查点有效块计数。
 				se->ckpt_valid_blocks++;
 		}
-	} else {
-		exist = f2fs_test_and_clear_bit(offset, se->cur_valid_map);
+	} else { // 如果删除
+		exist = f2fs_test_and_clear_bit(offset, se->cur_valid_map); // 原子清除 cur_valid_map 对应位，返回旧值。若 exist == false，说明该位本为 0，属于重复删除，
 #ifdef CONFIG_F2FS_CHECK_FS
 		mir_exist = f2fs_test_and_clear_bit(offset,
-						se->cur_valid_map_mir);
+						se->cur_valid_map_mir); // 原子清除 cur_valid_map_mir 对应位，返回旧值。（镜像位图同步操作，不一致则崩溃，用于调试。）
 		if (unlikely(exist != mir_exist)) {
 			f2fs_err(sbi, "Inconsistent error when clearing bitmap, blk:%u, old bit:%d",
 				 blkaddr, exist);
-			f2fs_bug_on(sbi, 1);
+			f2fs_bug_on(sbi, 1); // 如果存在不一致，则崩溃。
 		}
 #endif
-		if (unlikely(!exist)) {
+		if (unlikely(!exist)) { // 如果位图对应位已清除，则报错
 			f2fs_err(sbi, "Bitmap was wrongly cleared, blk:%u",
 				 blkaddr);
-			f2fs_bug_on(sbi, 1);
-			se->valid_blocks++;
-			del = 0;
-		} else if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED))) {
+			f2fs_bug_on(sbi, 1); // 如果位图对应位已清除，则崩溃。
+			se->valid_blocks++; // 回滚有效块数
+			del = 0; // 回滚删除
+		} else if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED))) { //检查点禁用时，若该块曾在检查点中有效，则计入不可用块，避免被误复用。
 			/*
 			 * If checkpoints are off, we must not reuse data that
 			 * was used in the previous checkpoint. If it was used
 			 * before, we must track that to know how much space we
 			 * really have.
 			 */
-			if (f2fs_test_bit(offset, se->ckpt_valid_map)) {
-				spin_lock(&sbi->stat_lock);
-				sbi->unusable_block_count++;
+			/*
+			 * 如果检查点禁用，则不能重复使用以前检查点中使用的数据。
+			 * 如果它以前被使用过，我们必须跟踪它，
+			 * 以知道我们真正有多少空间。
+			 */
+			 //ckpt_valid_map：段内块的检查点状态位图
+			//0：该块未被标记为检查点
+			//1：该块已被标记为检查点
+			if (f2fs_test_bit(offset, se->ckpt_valid_map)) { // 如果该位已设置，则递增不可用块计数。
+				spin_lock(&sbi->stat_lock); // 锁住统计信息
+				sbi->unusable_block_count++; // 递增不可用块计数
 				spin_unlock(&sbi->stat_lock);
 			}
 		}
 
-		if (f2fs_test_and_clear_bit(offset, se->discard_map))
+		if (f2fs_test_and_clear_bit(offset, se->discard_map)) //若该位原为 1，则递增全局丢弃计数。
 			sbi->discard_blks++;
 	}
-	if (!f2fs_test_bit(offset, se->ckpt_valid_map))
+	if (!f2fs_test_bit(offset, se->ckpt_valid_map)) // 如果该位未设置，则递增检查点有效块计数。
 		se->ckpt_valid_blocks += del;
 
-	__mark_sit_entry_dirty(sbi, segno);
+	__mark_sit_entry_dirty(sbi, segno); // 标记段信息为脏
 
 	/* update total number of valid blocks to be written in ckpt area */
-	SIT_I(sbi)->written_valid_blocks += del;
+	SIT_I(sbi)->written_valid_blocks += del; // 递增检查点有效块计数
 
-	if (__is_large_section(sbi))
-		get_sec_entry(sbi, segno)->valid_blocks += del;
+	if (__is_large_section(sbi)) // 如果段大于一个section(大段模式下)，则递增段有效块计数
+		get_sec_entry(sbi, segno)->valid_blocks += del; // 递增段有效块计数
 }
 
 void f2fs_invalidate_blocks(struct f2fs_sb_info *sbi, block_t addr)
@@ -2379,12 +2407,12 @@ bool f2fs_is_checkpointed_data(struct f2fs_sb_info *sbi, block_t blkaddr)
  * This function should be resided under the curseg_mutex lock
  */
 static void __add_sum_entry(struct f2fs_sb_info *sbi, int type,
-					struct f2fs_summary *sum)
+					struct f2fs_summary *sum) // 添加摘要
 {
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段的curseg信息
 	void *addr = curseg->sum_blk;
-	addr += curseg->next_blkoff * sizeof(struct f2fs_summary);
-	memcpy(addr, sum, sizeof(struct f2fs_summary));
+	addr += curseg->next_blkoff * sizeof(struct f2fs_summary); // 计算摘要的偏移量
+	memcpy(addr, sum, sizeof(struct f2fs_summary)); // 将摘要写入当前段的摘要区
 }
 
 /*
@@ -2485,7 +2513,7 @@ static int is_next_segment_free(struct f2fs_sb_info *sbi,
  * Find a new segment from the free segments bitmap to right order
  * This function should be returned with success, otherwise BUG
  * dir 用来指示向左还是向右查找
- */
+ */ //ADD
 static void get_new_segment_copy(struct f2fs_sb_info *sbi,
 			unsigned int *newseg, bool new_sec, int dir)
 {
@@ -2711,7 +2739,7 @@ got_it:
 static void get_new_segment(struct f2fs_sb_info *sbi,
                             unsigned int *newseg, bool new_sec, int dir, int type)
 {
-        struct free_segmap_info *free_i = FREE_I(sbi);
+        struct free_segmap_info *free_i = FREE_I(sbi); // 获取空闲段映射信息
         unsigned int segno, secno, zoneno;
         unsigned int total_zones = MAIN_SECS(sbi) / sbi->secs_per_zone; // section / sec_per_zone, 也就是zone的个数 zone = section
         unsigned int hint = GET_SEC_FROM_SEG(sbi, *newseg);				// ((segno) / (sbi)->segs_per_sec)，seg所在的sec编号，也就是zone编号
@@ -2720,8 +2748,6 @@ static void get_new_segment(struct f2fs_sb_info *sbi,
         bool init = true;
         int go_left = 0;
         int i;
-        unsigned char buffer[8]; // 用于存储随机数的缓冲区
-        unsigned int num;
 
         int next_zone;
         int * last_write_index = &sbi->sm_info->free_info->rand_zone_group[type].last_write_index;
@@ -2906,8 +2932,8 @@ static void reset_curseg(struct f2fs_sb_info *sbi, int type, int modified)
 
 static unsigned int __get_next_segno(struct f2fs_sb_info *sbi, int type)
 {
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
-	unsigned short seg_type = curseg->seg_type;
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段
+	unsigned short seg_type = curseg->seg_type; // 获取当前段的类型
 
 	sanity_check_seg_type(sbi, seg_type);
 
@@ -2941,45 +2967,50 @@ static unsigned int __get_next_segno(struct f2fs_sb_info *sbi, int type)
  * Allocate a current working segment.
  * This function always allocates a free segment in LFS manner.
  */
+ /*分配一个当前工作段，总是以LFS方式分配一个空闲段*/
 static void new_curseg(struct f2fs_sb_info *sbi, int type, bool new_sec)
 {
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段
 	unsigned short seg_type = curseg->seg_type;
-	unsigned int segno = curseg->segno;
-	int dir = ALLOC_LEFT;
+	unsigned int segno = curseg->segno; // 获取当前段的段号
+	int dir = ALLOC_LEFT; // 默认分配方向为左
 
 	if (curseg->inited)
 		write_sum_page(sbi, curseg->sum_blk,
-				GET_SUM_BLOCK(sbi, segno));
+				GET_SUM_BLOCK(sbi, segno)); // 保存当前段信息(保证当前段的元数据不丢失)
+	/*ALLOC_LEFT：从低地址向高地址分配；ALLOC_RIGHT：从高地址向低地址分配*/
+	/*热数据：左分配，靠近文件系统前端
+	 *暖/冷数据：右分配，分散存储
+	 *NOHEAP：右分配，避免堆式碎片*/
 	if (seg_type == CURSEG_WARM_DATA || seg_type == CURSEG_COLD_DATA)
-		dir = ALLOC_RIGHT;
+		dir = ALLOC_RIGHT; // 如果当前段类型为暖数据或冷数据，则分配方向为右
 
 	if (test_opt(sbi, NOHEAP))
-		dir = ALLOC_RIGHT;
+		dir = ALLOC_RIGHT; // 如果开启NOHEAP，则分配方向为右
 	// zns情况下，下列返回值segno = curseg->segno
-	segno = __get_next_segno(sbi, type);
-	get_new_segment(sbi, &segno, new_sec, dir, type);
-	curseg->next_segno = segno;
-	reset_curseg(sbi, type, 1);
-	curseg->alloc_type = LFS;
+	segno = __get_next_segno(sbi, type); //获取下一个可用的段号
+	get_new_segment(sbi, &segno, new_sec, dir, type); //实际执行段分配操作
+	curseg->next_segno = segno;  // 设置下一个段号
+	reset_curseg(sbi, type, 1); // 重置当前段结构
+	curseg->alloc_type = LFS; // 设置当前段的分配方式为LFS
 }
 
 static void __next_free_blkoff(struct f2fs_sb_info *sbi,
-			struct curseg_info *seg, block_t start)
+			struct curseg_info *seg, block_t start) // 更新当前段的下一个可用块位置
 {
-	struct seg_entry *se = get_seg_entry(sbi, seg->segno);
-	int entries = SIT_VBLOCK_MAP_SIZE / sizeof(unsigned long);
-	unsigned long *target_map = SIT_I(sbi)->tmp_map;
-	unsigned long *ckpt_map = (unsigned long *)se->ckpt_valid_map;
-	unsigned long *cur_map = (unsigned long *)se->cur_valid_map;
+	struct seg_entry *se = get_seg_entry(sbi, seg->segno); // 获取当前段的段入口
+	int entries = SIT_VBLOCK_MAP_SIZE / sizeof(unsigned long); // 获取当前段的块位图大小
+	unsigned long *target_map = SIT_I(sbi)->tmp_map; // 获取当前段的块位图
+	unsigned long *ckpt_map = (unsigned long *)se->ckpt_valid_map; // 获取当前段的块位图
+	unsigned long *cur_map = (unsigned long *)se->cur_valid_map; // 获取当前段的块位图
 	int i, pos;
 
 	for (i = 0; i < entries; i++)
-		target_map[i] = ckpt_map[i] | cur_map[i];
+		target_map[i] = ckpt_map[i] | cur_map[i]; // 将当前段的块位图和检查点块位图进行或运算
 
-	pos = __find_rev_next_zero_bit(target_map, sbi->blocks_per_seg, start);
+	pos = __find_rev_next_zero_bit(target_map, sbi->blocks_per_seg, start); // 找到当前段的下一个可用块位置
 
-	seg->next_blkoff = pos;
+	seg->next_blkoff = pos; // 更新当前段的下一个可用块位置
 }
 
 /*
@@ -2988,41 +3019,52 @@ static void __next_free_blkoff(struct f2fs_sb_info *sbi,
  * SSR manner, next block offset obtained by calling __next_free_blkoff
  */
 static void __refresh_next_blkoff(struct f2fs_sb_info *sbi,
-				struct curseg_info *seg)
+				struct curseg_info *seg) // 更新当前段的下一个可用块位置
 {
-	if (seg->alloc_type == SSR)
-		__next_free_blkoff(sbi, seg, seg->next_blkoff + 1);
+	if (seg->alloc_type == SSR) // 如果当前段的分配方式为SSR（SSR：Segment Sequential Replacement，段顺序替换，也就是每次分配一个连续的段；
+		//当前段来自“脏段/已用段”，段内已有零散有效块，需要“跳洞”找到下一个空闲块，因此必须用位图扫描
+		__next_free_blkoff(sbi, seg, seg->next_blkoff + 1); // 更新当前段的下一个可用块位置
 	else
-		seg->next_blkoff++;
+		// LFS：Least Free Space，最小空闲空间，也就是每次分配一个空闲空间最小的段(当前段是“全新空段”，写指针线性前进即可)
+		seg->next_blkoff++; // 更新当前段的下一个可用块位置
 }
 
 /*
  * This function always allocates a used segment(from dirty seglist) by SSR
  * manner, so it should recover the existing segment information of valid blocks
  */
+ /*此函数总是选择一个脏段（SSR模式），因此需要恢复现有段的有效块信息*/
+ /*
+ * 函数目的
+ * 切换当前段：从 LFS 新段切换到 SSR 复用段
+ * 恢复段状态：恢复目标段的元数据信息
+ * 初始化 SSR 环境：设置 SSR 写入环境
+ */
 static void change_curseg(struct f2fs_sb_info *sbi, int type, bool flush)
 {
-	struct dirty_seglist_info *dirty_i = DIRTY_I(sbi);
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
-	unsigned int new_segno = curseg->next_segno;
+	struct dirty_seglist_info *dirty_i = DIRTY_I(sbi); // 获取脏段列表信息
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段
+	unsigned int new_segno = curseg->next_segno; // 获取当前段的下一个段
 	struct f2fs_summary_block *sum_node;
 	struct page *sum_page;
 
 	if (flush)
 		write_sum_page(sbi, curseg->sum_blk,
-					GET_SUM_BLOCK(sbi, curseg->segno));
+					GET_SUM_BLOCK(sbi, curseg->segno)); //flush=true 时保存当前段的摘要信息(保证当前端的元数据不丢失)
 
-	__set_test_and_inuse(sbi, new_segno);
+	__set_test_and_inuse(sbi, new_segno); //在段使用位图中标记新段为使用中
 
 	mutex_lock(&dirty_i->seglist_lock);
+	/*PRE：从预脏段列表移除; DIRTY：从脏段列表移除; 原因：段即将被重新使用，不再是脏段*/
 	__remove_dirty_segment(sbi, new_segno, PRE);
 	__remove_dirty_segment(sbi, new_segno, DIRTY);
 	mutex_unlock(&dirty_i->seglist_lock);
 
-	reset_curseg(sbi, type, 1);
-	curseg->alloc_type = SSR;
-	__next_free_blkoff(sbi, curseg, 0);
+	reset_curseg(sbi, type, 1); // 重置当前段结构
+	curseg->alloc_type = SSR; // 设置当前段的分配方式为SSR
+	__next_free_blkoff(sbi, curseg, 0); // 更新当前段的下一个可用块位置(从位置 0 开始查找第一个可用块)
 
+	/*恢复段摘要信息*/
 	sum_page = f2fs_get_sum_page(sbi, new_segno);
 	if (IS_ERR(sum_page)) {
 		/* GC won't be able to use stale summary pages by cp_error */
@@ -3039,20 +3081,20 @@ static int get_ssr_segment(struct f2fs_sb_info *sbi, int type,
 
 static void get_atssr_segment(struct f2fs_sb_info *sbi, int type,
 					int target_type, int alloc_mode,
-					unsigned long long age)
+					unsigned long long age) // 获取AT_SSR段（AT_SSR：自适应阈值段顺序替换）
 {
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段
 
-	curseg->seg_type = target_type;
+	curseg->seg_type = target_type; // 设置当前段类型(传入的类型，比如CURSEG_COLD_DATA)
 
-	if (get_ssr_segment(sbi, type, alloc_mode, age)) {
-		struct seg_entry *se = get_seg_entry(sbi, curseg->next_segno);
+	if (get_ssr_segment(sbi, type, alloc_mode, age)) { // 寻找可以放入的ssr段，成功返回1，失败返回0，成功后curseg->next_segno被设置为选中的段号
+		struct seg_entry *se = get_seg_entry(sbi, curseg->next_segno); // 获取当前段的下一个段（选中的段）
 
-		curseg->seg_type = se->type;
-		change_curseg(sbi, type, true);
+		curseg->seg_type = se->type; // 设置当前段类型
+		change_curseg(sbi, type, true); // 改变当前段
 	} else {
 		/* allocate cold segment by default */
-		curseg->seg_type = CURSEG_COLD_DATA;
+		curseg->seg_type = CURSEG_COLD_DATA; // 设置当前段类型
 		new_curseg(sbi, type, true);
 	}
 	stat_inc_seg_type(sbi, curseg);
@@ -3137,40 +3179,48 @@ void f2fs_restore_inmem_curseg(struct f2fs_sb_info *sbi)
 }
 
 static int get_ssr_segment(struct f2fs_sb_info *sbi, int type,
-				int alloc_mode, unsigned long long age)
+				int alloc_mode, unsigned long long age) // 传入年龄参数，寻找年龄相近的段，成功返回1，失败返回0
 {
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
-	const struct victim_selection *v_ops = DIRTY_I(sbi)->v_ops;
-	unsigned segno = NULL_SEGNO;
-	unsigned short seg_type = curseg->seg_type;
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段
+	const struct victim_selection *v_ops = DIRTY_I(sbi)->v_ops; // 获取当前段的块位图
+	unsigned segno = NULL_SEGNO; // 获取当前段的下一个段
+	unsigned short seg_type = curseg->seg_type; // 获取当前段类型
 	int i, cnt;
-	bool reversed = false;
+	bool reversed = false; // 是否反转
 
-	sanity_check_seg_type(sbi, seg_type);
+	sanity_check_seg_type(sbi, seg_type); // 检查当前段类型是否合法
 
 	/* f2fs_need_SSR() already forces to do this */
-	if (!v_ops->get_victim(sbi, &segno, BG_GC, seg_type, alloc_mode, age)) {
-		curseg->next_segno = segno;
-		return 1;
+	/*f2fs_need_SSR()：已经强制执行此操作*/
+	/*返回 0：成功找到合适的段，segno 被设置为选中的段号; 返回非 0：失败，没有找到合适的段*/
+	if (!v_ops->get_victim(sbi, &segno, BG_GC, seg_type, alloc_mode, age)) { //BG_GC：后台GC;成功：返回 0，segno 被设置为选中的段号; 失败：返回非 0，表示没有找到合适的段
+		curseg->next_segno = segno; // 设置当前段的下一个段
+		return 1; // 返回 1，表示成功找到合适的段
 	}
 
 	/* For node segments, let's do SSR more intensively */
+	/*对于节点段，让我们更积极地进行SSR*/
+	// SSR 段选择的遍历策略：先遍历热节点，再遍历冷节点
+	// 热段优先：从热段开始找，优先利用高频访问段
+	//热节点段 (3)：3 → 4 → 5 (热→暖→冷)
+	//暖节点段 (4)：5 → 4 → 3 (冷→暖→热)
+	//冷节点段 (5)：5 → 4 → 3 (冷→暖→热)
 	if (IS_NODESEG(seg_type)) {
-		if (seg_type >= CURSEG_WARM_NODE) {
-			reversed = true;
-			i = CURSEG_COLD_NODE;
-		} else {
-			i = CURSEG_HOT_NODE;
+		if (seg_type >= CURSEG_WARM_NODE) { // 如果当前段类型大于等于CURSEG_WARM_NODE（// 4 或 5）(当前段是暖节点段或冷节点段)
+			reversed = true; // 反转
+			i = CURSEG_COLD_NODE; // 从冷节点开始
+		} else { // 3
+			i = CURSEG_HOT_NODE; // 从热节点开始
 		}
-		cnt = NR_CURSEG_NODE_TYPE;
-	} else {
-		if (seg_type >= CURSEG_WARM_DATA) {
-			reversed = true;
-			i = CURSEG_COLD_DATA;
+		cnt = NR_CURSEG_NODE_TYPE; // 设置当前段类型为NR_CURSEG_NODE_TYPE
+	} else { //如果为数据段
+		if (seg_type >= CURSEG_WARM_DATA) { 
+			reversed = true; 
+			i = CURSEG_COLD_DATA; 
 		} else {
 			i = CURSEG_HOT_DATA;
 		}
-		cnt = NR_CURSEG_DATA_TYPE;
+		cnt = NR_CURSEG_DATA_TYPE; // 设置当前段类型为NR_CURSEG_DATA_TYPE
 	}
 
 	for (; cnt-- > 0; reversed ? i-- : i++) {
@@ -3183,9 +3233,9 @@ static int get_ssr_segment(struct f2fs_sb_info *sbi, int type,
 	}
 
 	/* find valid_blocks=0 in dirty list */
-	if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED))) {
-		segno = get_free_segment(sbi);
-		if (segno != NULL_SEGNO) {
+	if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED))) { //检查点机制被禁用（不常见的情况）
+		segno = get_free_segment(sbi); // 直接获取一个完全空闲段
+		if (segno != NULL_SEGNO) { // 如果获取到空闲段
 			curseg->next_segno = segno;
 			return 1;
 		}
@@ -3197,22 +3247,25 @@ static int get_ssr_segment(struct f2fs_sb_info *sbi, int type,
  * flush out current segment and replace it with new segment
  * This function should be returned with success, otherwise BUG
  */
+ /*段分配决策中心：根据不同条件选择 LFS 或 SSR
+  *分配策略优化：平衡性能、空间利用率和一致性
+  *智能选择：根据系统状态动态调整策略 */
 static void allocate_segment_by_default(struct f2fs_sb_info *sbi,
-						int type, bool force)
+						int type, bool force) // 根据不同条件选择 LFS 或 SSR
 {
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 获取当前段
 
-	if (force)
-		new_curseg(sbi, type, true);
+	if (force) 
+		new_curseg(sbi, type, true); // 强制分配新段(外部明确要求新段时)
 	else if (!is_set_ckpt_flags(sbi, CP_CRC_RECOVERY_FLAG) &&
-					curseg->seg_type == CURSEG_WARM_NODE)
+					curseg->seg_type == CURSEG_WARM_NODE) // 检查点机制未启用，且当前段类型为暖节点段(暖节点访问频繁，优先保证性能)
 		new_curseg(sbi, type, false);
 	else if (curseg->alloc_type == LFS &&
 			is_next_segment_free(sbi, curseg, type) &&
-			likely(!is_sbi_flag_set(sbi, SBI_CP_DISABLED)))
+			likely(!is_sbi_flag_set(sbi, SBI_CP_DISABLED))) // 当前段分配方式为LFS，且下一个段为空闲段，且检查点机制启用(保持空间连续性，避免 SSR 开销)
 		new_curseg(sbi, type, false);
 	else if (f2fs_need_SSR(sbi) &&
-			get_ssr_segment(sbi, type, SSR, 0))
+			get_ssr_segment(sbi, type, SSR, 0)) // 需要 SSR，且找到合适的 SSR 段(提高空间利用率)
 		change_curseg(sbi, type, true);
 	else
 		new_curseg(sbi, type, false);
@@ -3456,15 +3509,15 @@ out:
 
 
 
-int f2fs_rw_hint_to_seg_type(enum rw_hint hint)
+int f2fs_rw_hint_to_seg_type(enum rw_hint hint) // 根据写入提示获取段类型
 {
 	switch (hint) {
-	case WRITE_LIFE_SHORT:
-		return CURSEG_HOT_DATA;
-	case WRITE_LIFE_EXTREME:
-		return CURSEG_COLD_DATA;
+	case WRITE_LIFE_SHORT: // 短生命周期
+		return CURSEG_HOT_DATA; // 所有数据都写入热数据段
+	case WRITE_LIFE_EXTREME: // 极端生命周期
+		return CURSEG_COLD_DATA; // 所有数据都写入冷数据段
 	default:
-		return CURSEG_WARM_DATA;
+		return CURSEG_WARM_DATA; // 所有数据都写入暖数据段
 	}
 }
 
@@ -3566,25 +3619,25 @@ enum rw_hint f2fs_io_type_to_rw_hint(struct f2fs_sb_info *sbi,
 static int __get_segment_type_2(struct f2fs_io_info *fio)
 {
 	if (fio->type == DATA)
-		return CURSEG_HOT_DATA;
+		return CURSEG_HOT_DATA; // 所有数据都写入热数据段
 	else
-		return CURSEG_HOT_NODE;
+		return CURSEG_HOT_NODE; // 所有节点都写入热节点段
 }
 
 static int __get_segment_type_4(struct f2fs_io_info *fio)
 {
 	if (fio->type == DATA) {
-		struct inode *inode = fio->page->mapping->host;
+		struct inode *inode = fio->page->mapping->host; // 获取inode
 
-		if (S_ISDIR(inode->i_mode))
-			return CURSEG_HOT_DATA;
+		if (S_ISDIR(inode->i_mode)) // 如果是目录
+			return CURSEG_HOT_DATA; // 所有数据都写入热数据段
 		else
-			return CURSEG_COLD_DATA;
+			return CURSEG_COLD_DATA; // 所有数据都写入冷数据段
 	} else {
-		if (IS_DNODE(fio->page) && is_cold_node(fio->page))
-			return CURSEG_WARM_NODE;
+		if (IS_DNODE(fio->page) && is_cold_node(fio->page)) // 如果是冷节点
+			return CURSEG_WARM_NODE; // 所有节点都写入暖节点段
 		else
-			return CURSEG_COLD_NODE;
+			return CURSEG_COLD_NODE; // 所有节点都写入冷节点段
 	}
 }
 
@@ -3593,33 +3646,33 @@ static int __get_segment_type_6(struct f2fs_io_info *fio)
 	if (fio->type == DATA) {
 		struct inode *inode = fio->page->mapping->host;
 
-		if (is_cold_data(fio->page)) {
+		if (is_cold_data(fio->page)) { // 如果是冷数据
 			if (fio->sbi->am.atgc_enabled)
-				return CURSEG_ALL_DATA_ATGC;
+				return CURSEG_ALL_DATA_ATGC; // 所有数据都写入ATGC段（写入冷数据的特殊段）（ATGC = Age-Threshold based Garbage Collection）（基于年龄阈值的垃圾回收，将具有相似老化程度的片段合并到同一个段中）
 			else
-				return CURSEG_COLD_DATA;
+				return CURSEG_COLD_DATA; // 所有数据都写入冷数据段
 		}
-		if (file_is_cold(inode) || f2fs_need_compress_data(inode))
-			return CURSEG_COLD_DATA;
+		if (file_is_cold(inode) || f2fs_need_compress_data(inode)) // 如果是冷数据或需要压缩数据
+			return CURSEG_COLD_DATA; // 所有数据都写入冷数据段
 		if (file_is_hot(inode) ||
-				is_inode_flag_set(inode, FI_HOT_DATA) ||
-				f2fs_is_atomic_file(inode) ||
-				f2fs_is_volatile_file(inode))
+				is_inode_flag_set(inode, FI_HOT_DATA) || //FI_HOT_DATA 是一个动态设置的内节点标志，用于标记文件的数据是"热的"（频繁访问或写入）。（FI_HOT_DATA 标志在文件被访问或写入时被设置，在文件被关闭时被清除）
+				f2fs_is_atomic_file(inode) || // 如果是原子文件
+				f2fs_is_volatile_file(inode)) // volatile文件（文件内容可能会被频繁修改，但不会频繁读取）
 			return CURSEG_HOT_DATA;
-		return f2fs_rw_hint_to_seg_type(inode->i_write_hint);
+		return f2fs_rw_hint_to_seg_type(inode->i_write_hint); // 如果都不是，则根据写入提示获取段类型
 	} else {
-		if (IS_DNODE(fio->page))
-			return is_cold_node(fio->page) ? CURSEG_WARM_NODE :
-						CURSEG_HOT_NODE;
-		return CURSEG_COLD_NODE;
+		if (IS_DNODE(fio->page)) // 如果是节点(只根据)
+			return is_cold_node(fio->page) ? CURSEG_WARM_NODE : // 所有节点都写入暖节点段
+						CURSEG_HOT_NODE; // 所有节点都写入热节点段
+		return CURSEG_COLD_NODE; // 所有节点都写入冷节点段（当IS_DNODE(fio->page)为假时，即不是DNODE时）
 	}
 }
 
-static int __get_segment_type(struct f2fs_io_info *fio)
+static int __get_segment_type(struct f2fs_io_info *fio) // 获取段类型
 {
 	int type = 0;
 
-	switch (F2FS_OPTION(fio->sbi).active_logs) {
+	switch (F2FS_OPTION(fio->sbi).active_logs) { // 获取活动日志数量（此数量决定了使用多少个当前端(surseg)管理不同类型的数据），默认6个活动日志：3个用于数据段，3个用于节点段
 	case 2:
 		type = __get_segment_type_2(fio);
 		break;
@@ -3633,113 +3686,121 @@ static int __get_segment_type(struct f2fs_io_info *fio)
 		f2fs_bug_on(fio->sbi, true);
 	}
 
-	if (IS_HOT(type))
-		fio->temp = HOT;
+	if (IS_HOT(type)) // 如果是热数据
+		fio->temp = HOT; // 设置为热数据
 	else if (IS_WARM(type))
-		fio->temp = WARM;
+		fio->temp = WARM; // 设置为暖数据
 	else
-		fio->temp = COLD;
-	return type;
+		fio->temp = COLD; // 设置为冷数据
+	return type; // 返回段类型
 }
 
 void f2fs_allocate_data_block(struct f2fs_sb_info *sbi, struct page *page,
 		block_t old_blkaddr, block_t *new_blkaddr,
 		struct f2fs_summary *sum, int type,
-		struct f2fs_io_info *fio)
+		struct f2fs_io_info *fio) // 分配数据块
 {
-	struct sit_info *sit_i = SIT_I(sbi);
-	struct curseg_info *curseg = CURSEG_I(sbi, type);
-	unsigned long long old_mtime;
-	bool from_gc = (type == CURSEG_ALL_DATA_ATGC);
-	struct seg_entry *se = NULL;
+	struct sit_info *sit_i = SIT_I(sbi); // 段信息
+	struct curseg_info *curseg = CURSEG_I(sbi, type); // 当前段
+	unsigned long long old_mtime; // 旧的修改时间
+	bool from_gc = (type == CURSEG_ALL_DATA_ATGC); // 表示当前这次“分配新块”是由 GC 迁移触发的（如 ATGC 搬迁数据）
+	struct seg_entry *se = NULL; // 段入口
 
-	down_read(&SM_I(sbi)->curseg_lock);
+	down_read(&SM_I(sbi)->curseg_lock); // 对当前段加读锁
 
-	mutex_lock(&curseg->curseg_mutex);
-	down_write(&sit_i->sentry_lock);
+	mutex_lock(&curseg->curseg_mutex); // 对当前段加互斥锁
+	down_write(&sit_i->sentry_lock); // 对段信息加写锁
 
-	if (from_gc) {
-		f2fs_bug_on(sbi, GET_SEGNO(sbi, old_blkaddr) == NULL_SEGNO);
-		se = get_seg_entry(sbi, GET_SEGNO(sbi, old_blkaddr));
-		sanity_check_seg_type(sbi, se->type);
-		f2fs_bug_on(sbi, IS_NODESEG(se->type));
+	if (from_gc) { // 如果从GC分配（检查是否合法）
+		f2fs_bug_on(sbi, GET_SEGNO(sbi, old_blkaddr) == NULL_SEGNO); // 此时必须以“已有的旧物理块”为来源进行搬迁，即旧数据块地址不能为空
+		se = get_seg_entry(sbi, GET_SEGNO(sbi, old_blkaddr)); // 获取旧数据块地址对应的段入口
+		sanity_check_seg_type(sbi, se->type); // 检查段类型type < NR_PERSISTENT_LOG=6，即段类型合法
+		f2fs_bug_on(sbi, IS_NODESEG(se->type)); // 段类型不能为节点段 3 4 5，即段类型不能为节点段（节点段有独立的迁移逻辑与写入策略）
 	}
 	// 获取一个block
-	*new_blkaddr = NEXT_FREE_BLKADDR(sbi, curseg);
+	*new_blkaddr = NEXT_FREE_BLKADDR(sbi, curseg); // 获取下一个可用块的物理地址（物理地址：相对于设备起始地址的偏移量）
 
-	f2fs_bug_on(sbi, curseg->next_blkoff >= sbi->blocks_per_seg);
+	f2fs_bug_on(sbi, curseg->next_blkoff >= sbi->blocks_per_seg); // 下一个可用块不能大于sbi->blocks_per_seg=8192=2^13
 
-	f2fs_wait_discard_bio(sbi, *new_blkaddr);
+	f2fs_wait_discard_bio(sbi, *new_blkaddr); // 等待discard bio（如果该物理块此前被 TRIM/Discard 过，需要等待底层设备完成擦除/回收后再写入，避免“写入与丢弃并发”导致的数据一致性问题或性能异常）
 
 	/*
 	 * __add_sum_entry should be resided under the curseg_mutex
 	 * because, this function updates a summary entry in the
 	 * current summary block.
 	 */
-	__add_sum_entry(sbi, type, sum);
+	__add_sum_entry(sbi, type, sum); // 添加摘要（将本次分配的块摘要写入当前段的摘要区，用于恢复与校验。）
 
 	// 更新curseg下一个可用的block位置
-	__refresh_next_blkoff(sbi, curseg);
+	__refresh_next_blkoff(sbi, curseg); // 更新curseg下一个可用的block位置
 
-	stat_inc_block_count(sbi, curseg);
+	stat_inc_block_count(sbi, curseg); // 增加块计数（更新当前段的已分配块计数，用于段满判断与 GC 决策。）
 
 	if (from_gc) {
-		old_mtime = get_segment_mtime(sbi, old_blkaddr);
+		//如果数据是GC迁移过来的，则获取旧的块所属段的修改时间（会取平均值）
+		old_mtime = get_segment_mtime(sbi, old_blkaddr); // 获取旧的块所属段的修改时间（会取平均值）
 	} else {
-		update_segment_mtime(sbi, old_blkaddr, 0);
+		update_segment_mtime(sbi, old_blkaddr, 0); // 更新旧的修改时间（会直接设置为挂载至当前时间的秒数差）
+		//如果数据不是GC迁移过来的，则直接设置为0
 		old_mtime = 0;
 	}
-	update_segment_mtime(sbi, *new_blkaddr, old_mtime);
+	update_segment_mtime(sbi, *new_blkaddr, old_mtime); // 更新新的修改时间
 
 	/*
 	 * SIT information should be updated before segment allocation,
 	 * since SSR needs latest valid block information.
 	 */
-	update_sit_entry(sbi, *new_blkaddr, 1);
-	if (GET_SEGNO(sbi, old_blkaddr) != NULL_SEGNO)
-		update_sit_entry(sbi, old_blkaddr, -1);
+	 /*
 
-	// 如果当前segment已经满了，分配新的segment
+	 */
+	update_sit_entry(sbi, *new_blkaddr, 1); // 更新新的段信息（包括有效块位图，有效块数、修改时间）
+	if (GET_SEGNO(sbi, old_blkaddr) != NULL_SEGNO) // 如果旧的段信息不为空
+		update_sit_entry(sbi, old_blkaddr, -1); // 更新旧的段信息
+
+	// 如果当前segment已经满了（已经满了：表示当前段已经达到了最大块数限制）或达到限制（达到限制：表示当前段达到最大块数限制），分配新的segment
+	// __has_curseg_space硬限制：防止段溢出（段溢出：表示当前段已经达到了最大块数限制）
+	// __not_reach_limit软限制：优化写入性能
 	if (!__has_curseg_space(sbi, curseg) || !(__not_reach_limit(sbi, curseg))) {
 		if (from_gc)
-			get_atssr_segment(sbi, type, se->type,
-						AT_SSR, se->mtime);
+			get_atssr_segment(sbi, type, se->type, // 获取AT_SSR段（AT_SSR：基于年龄阈值的段顺序替换，将具有相似老化程度的片段合并到同一个段中）
+						AT_SSR, se->mtime); //se->mtime（旧段的修改时间），表示旧段的年龄
 		else
-			sit_i->s_ops->allocate_segment(sbi, type, false);
+			sit_i->s_ops->allocate_segment(sbi, type, false); // 分配新段/找到SSR段（能找到的情况下）
 	}
 	/*
 	 * segment dirty status should be updated after segment allocation,
 	 * so we just need to update status only one time after previous
 	 * segment being closed.
 	 */
-	locate_dirty_segment(sbi, GET_SEGNO(sbi, old_blkaddr));
-	locate_dirty_segment(sbi, GET_SEGNO(sbi, *new_blkaddr));
+	 /*segment dirty status应该在段分配后更新，因为段分配后，段的状态可能发生变化*/
+	locate_dirty_segment(sbi, GET_SEGNO(sbi, old_blkaddr)); // 更新旧段的脏状态
+	locate_dirty_segment(sbi, GET_SEGNO(sbi, *new_blkaddr)); // 更新新段的脏状态
 
-	up_write(&sit_i->sentry_lock);
+	up_write(&sit_i->sentry_lock); // 释放段信息写锁
 
-	if (page && IS_NODESEG(type)) {
-		fill_node_footer_blkaddr(page, NEXT_FREE_BLKADDR(sbi, curseg));
+	if (page && IS_NODESEG(type)) { // 如果page不为空，且段类型为节点段（节点页有固定的页尾元数据）
+		fill_node_footer_blkaddr(page, NEXT_FREE_BLKADDR(sbi, curseg)); // 填充节点尾部块地址（本次写入的物理块地址”写入节点页尾，便于一致性检查与恢复（节点页自描述其落盘位置））
 
-		f2fs_inode_chksum_set(sbi, page);
+		f2fs_inode_chksum_set(sbi, page); // 计算并写入节点页校验和，防止写入/恢复时数据损坏
 	}
 
-	if (F2FS_IO_ALIGNED(sbi))
-		fio->retry = false;
+	if (F2FS_IO_ALIGNED(sbi)) // 如果配置了IO对齐
+		fio->retry = false; // 设置重试标志为false
 
-	if (fio) {
-		struct f2fs_bio_info *io;
+	if (fio) { // 如果fio不为空 -> 本次 I/O 请求挂入提交队列
+		struct f2fs_bio_info *io; // 写IO信息
 
-		INIT_LIST_HEAD(&fio->list);
-		fio->in_list = true;
-		io = sbi->write_io[fio->type] + fio->temp;
-		spin_lock(&io->io_lock);
-		list_add_tail(&fio->list, &io->io_list);
-		spin_unlock(&io->io_lock);
+		INIT_LIST_HEAD(&fio->list); // 初始化链表
+		fio->in_list = true; // 设置in_list标志为true
+		io = sbi->write_io[fio->type] + fio->temp; // 获取写IO信息
+		spin_lock(&io->io_lock); // 加写锁
+		list_add_tail(&fio->list, &io->io_list); // 添加到链表尾部
+		spin_unlock(&io->io_lock); // 释放写锁
 	}
 
-	mutex_unlock(&curseg->curseg_mutex);
+	mutex_unlock(&curseg->curseg_mutex); // 释放当前段互斥锁
 
-	up_read(&SM_I(sbi)->curseg_lock);
+	up_read(&SM_I(sbi)->curseg_lock); // 释放当前段读锁
 }
 
 static void update_device_state(struct f2fs_io_info *fio)
@@ -3765,29 +3826,29 @@ static void update_device_state(struct f2fs_io_info *fio)
 
 static void do_write_page(struct f2fs_summary *sum, struct f2fs_io_info *fio)
 {
-	int type = __get_segment_type(fio);
-	bool keep_order = (f2fs_lfs_mode(fio->sbi) && type == CURSEG_COLD_DATA);
+	int type = __get_segment_type(fio); // 获取段类型
+	bool keep_order = (f2fs_lfs_mode(fio->sbi) && type == CURSEG_COLD_DATA);  // 模式是否为LFS，且段类型为COLD_DATA
 
-	if (keep_order)
-		down_read(&fio->sbi->io_order_lock);
-reallocate:
+	if (keep_order) // 如果模式为LFS，且段类型为COLD_DATA，则加锁
+		down_read(&fio->sbi->io_order_lock); // 加读锁
+reallocate: // 重新分配数据块
 	f2fs_allocate_data_block(fio->sbi, fio->page, fio->old_blkaddr,
-			&fio->new_blkaddr, sum, type, fio);
+			&fio->new_blkaddr, sum, type, fio); // 分配数据块
 	if (GET_SEGNO(fio->sbi, fio->old_blkaddr) != NULL_SEGNO)
 		invalidate_mapping_pages(META_MAPPING(fio->sbi),
-					fio->old_blkaddr, fio->old_blkaddr);
+					fio->old_blkaddr, fio->old_blkaddr); // 无效化映射页面
 
 	/* writeout dirty page into bdev */
-	f2fs_submit_page_write(fio);
+	f2fs_submit_page_write(fio); // 提交页面写入
 	if (fio->retry) {
-		fio->old_blkaddr = fio->new_blkaddr;
-		goto reallocate;
+		fio->old_blkaddr = fio->new_blkaddr; // 更新数据块地址
+		goto reallocate; // 重新分配数据块
 	}
 
-	update_device_state(fio);
+	update_device_state(fio); // 更新设备状态
 
 	if (keep_order)
-		up_read(&fio->sbi->io_order_lock);
+		up_read(&fio->sbi->io_order_lock); // 释放读锁
 }
 
 void f2fs_do_write_meta_page(struct f2fs_sb_info *sbi, struct page *page,
@@ -3827,15 +3888,26 @@ void f2fs_do_write_node_page(unsigned int nid, struct f2fs_io_info *fio)
 	f2fs_update_iostat(fio->sbi, fio->io_type, F2FS_BLKSIZE);
 }
 
+/*
+ * 离线写入数据
+ * 参数：
+ * dn：数据节点
+ * fio：IO信息
+ * 功能：
+ * 1. 设置摘要
+ * 2. 调用do_write_page写入数据
+ * 3. 更新数据块地址
+ * 4. 更新IO统计
+*/
 void f2fs_outplace_write_data(struct dnode_of_data *dn,
 					struct f2fs_io_info *fio)
 {
-	struct f2fs_sb_info *sbi = fio->sbi;
-	struct f2fs_summary sum;
+	struct f2fs_sb_info *sbi = fio->sbi; // 文件系统信息
+	struct f2fs_summary sum; // 摘要
 
-	f2fs_bug_on(sbi, dn->data_blkaddr == NULL_ADDR);
-	set_summary(&sum, dn->nid, dn->ofs_in_node, fio->version);
-	do_write_page(&sum, fio);
+	f2fs_bug_on(sbi, dn->data_blkaddr == NULL_ADDR); // 数据块地址不能为空
+	set_summary(&sum, dn->nid, dn->ofs_in_node, fio->version); // 设置摘要
+	do_write_page(&sum, fio); // 写入数据
 	f2fs_update_data_blkaddr(dn, fio->new_blkaddr);
 
 	f2fs_update_iostat(sbi, fio->io_type, F2FS_BLKSIZE);
@@ -5006,7 +5078,7 @@ out:
 
 static int check_zone_write_pointer(struct f2fs_sb_info *sbi,
 				    struct f2fs_dev_info *fdev,
-				    struct blk_zone *zone)
+				    struct blk_zone *zone) //作用：在 zoned 设备上，F2FS 确保 curseg->next_blkoff 与设备 zone 的 write pointer 一致，维持顺序写。
 {
 	unsigned int wp_segno, wp_blkoff, zone_secno, zone_segno, segno;
 	block_t zone_block, wp_block, last_valid_block;
@@ -5371,12 +5443,13 @@ static inline unsigned int f2fs_usable_zone_segs_in_sec(struct f2fs_sb_info *sbi
 }
 #endif
 unsigned int f2fs_usable_blks_in_seg(struct f2fs_sb_info *sbi,
-					unsigned int segno)
+					unsigned int segno) // 返回段中可用块的数量
 {
-	if (f2fs_sb_has_blkzoned(sbi))
-		return f2fs_usable_zone_blks_in_seg(sbi, segno);
+	//普通设备：sbi->blocks_per_seg（通常 8192）
+	if (f2fs_sb_has_blkzoned(sbi)) // 如果支持块级zoned设备
+		return f2fs_usable_zone_blks_in_seg(sbi, segno); // 返回段中可用块的数量
 
-	return sbi->blocks_per_seg;
+	return sbi->blocks_per_seg; // 返回段中可用块的数量
 }
 
 unsigned int f2fs_usable_segs_in_sec(struct f2fs_sb_info *sbi,
@@ -5490,7 +5563,7 @@ int f2fs_build_segment_manager(struct f2fs_sb_info *sbi)
 	if (err)
 		return err;
 
-        {
+        { // ADD
                 int i;
                 // 打印初始化的curseg信息
                 f2fs_info(sbi, "init CURSEG---"

@@ -98,10 +98,10 @@ extern const char *f2fs_fault_name[FAULT_MAX];
 #define F2FS_MOUNT_NORECOVERY		0x04000000
 #define F2FS_MOUNT_ATGC			0x08000000
 
-#define F2FS_OPTION(sbi)	((sbi)->mount_opt)
-#define clear_opt(sbi, option)	(F2FS_OPTION(sbi).opt &= ~F2FS_MOUNT_##option)
-#define set_opt(sbi, option)	(F2FS_OPTION(sbi).opt |= F2FS_MOUNT_##option)
-#define test_opt(sbi, option)	(F2FS_OPTION(sbi).opt & F2FS_MOUNT_##option)
+#define F2FS_OPTION(sbi)	((sbi)->mount_opt) // 获取挂载选项
+#define clear_opt(sbi, option)	(F2FS_OPTION(sbi).opt &= ~F2FS_MOUNT_##option) // 清除挂载选项
+#define set_opt(sbi, option)	(F2FS_OPTION(sbi).opt |= F2FS_MOUNT_##option) // 设置挂载选项
+#define test_opt(sbi, option)	(F2FS_OPTION(sbi).opt & F2FS_MOUNT_##option) // 测试挂载选项
 
 #define ver_after(a, b)	(typecheck(unsigned long long, a) &&		\
 		typecheck(unsigned long long, b) &&			\
@@ -1748,9 +1748,9 @@ static inline struct f2fs_nm_info *NM_I(struct f2fs_sb_info *sbi)
 	return (struct f2fs_nm_info *)(sbi->nm_info);
 }
 
-static inline struct f2fs_sm_info *SM_I(struct f2fs_sb_info *sbi)
+static inline struct f2fs_sm_info *SM_I(struct f2fs_sb_info *sbi) // 获取段管理信息结构体
 {
-	return (struct f2fs_sm_info *)(sbi->sm_info);
+	return (struct f2fs_sm_info *)(sbi->sm_info); // 获取段管理信息结构体
 }
 
 static inline struct sit_info *SIT_I(struct f2fs_sb_info *sbi)
@@ -1758,7 +1758,7 @@ static inline struct sit_info *SIT_I(struct f2fs_sb_info *sbi)
 	return (struct sit_info *)(SM_I(sbi)->sit_info);
 }
 
-static inline struct free_segmap_info *FREE_I(struct f2fs_sb_info *sbi)
+static inline struct free_segmap_info *FREE_I(struct f2fs_sb_info *sbi) // 获取空闲段信息结构体
 {
 	return (struct free_segmap_info *)(SM_I(sbi)->free_info);
 }
@@ -1778,9 +1778,9 @@ static inline struct address_space *NODE_MAPPING(struct f2fs_sb_info *sbi)
 	return sbi->node_inode->i_mapping;
 }
 
-static inline bool is_sbi_flag_set(struct f2fs_sb_info *sbi, unsigned int type)
+static inline bool is_sbi_flag_set(struct f2fs_sb_info *sbi, unsigned int type) // 检查指定标志是否设置
 {
-	return test_bit(type, &sbi->s_flag);
+	return test_bit(type, &sbi->s_flag); // 检查指定标志是否设置
 }
 
 static inline void set_sbi_flag(struct f2fs_sb_info *sbi, unsigned int type)
@@ -2543,11 +2543,11 @@ static inline int f2fs_test_and_set_bit(unsigned int nr, char *addr)
 	int mask;
 	int ret;
 
-	addr += (nr >> 3);
-	mask = 1 << (7 - (nr & 0x07));
+	addr += (nr >> 3); // 定位到包含 nr 的那个字节。
+	mask = 1 << (7 - (nr & 0x07)); // 计算出 nr 在字节中的位置。
 	ret = mask & *addr;
-	*addr |= mask;
-	return ret;
+	*addr |= mask; // 设置位。
+	return ret; // 返回旧值。
 }
 
 static inline int f2fs_test_and_clear_bit(unsigned int nr, char *addr)
@@ -3632,9 +3632,9 @@ static inline struct f2fs_stat_info *F2FS_STAT(struct f2fs_sb_info *sbi)
 			atomic_inc(&(sbi)->meta_count[META_SSA]);	\
 	} while (0)
 #define stat_inc_seg_type(sbi, curseg)					\
-		((sbi)->segment_count[(curseg)->alloc_type]++)
-#define stat_inc_block_count(sbi, curseg)				\
-		((sbi)->block_count[(curseg)->alloc_type]++)
+		((sbi)->segment_count[(curseg)->alloc_type]++) // sbi中对应类型seg计数+1
+#define stat_inc_block_count(sbi, curseg)				\ 
+		((sbi)->block_count[(curseg)->alloc_type]++) // 增加块计数 + 1（更新当前段的已分配块计数，用于段满判断与 GC 决策。）
 #define stat_inc_inplace_blocks(sbi)					\
 		(atomic_inc(&(sbi)->inplace_count))
 #define stat_update_max_atomic_write(inode)				\

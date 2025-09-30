@@ -403,13 +403,13 @@ static inline void clear_cold_data(struct page *page)
 	ClearPageChecked(page);
 }
 
-static inline int is_node(struct page *page, int type)
+static inline int is_node(struct page *page, int type) // 判断节点类型
 {
-	struct f2fs_node *rn = F2FS_NODE(page);
-	return le32_to_cpu(rn->footer.flag) & (1 << type);
+	struct f2fs_node *rn = F2FS_NODE(page); // 获取节点
+	return le32_to_cpu(rn->footer.flag) & (1 << type); // 获取节点标志，type=0,1,2
 }
 
-#define is_cold_node(page)	is_node(page, COLD_BIT_SHIFT)
+#define is_cold_node(page)	is_node(page, COLD_BIT_SHIFT) //COLD_BIT_SHIFT=0
 #define is_fsync_dnode(page)	is_node(page, FSYNC_BIT_SHIFT)
 #define is_dent_dnode(page)	is_node(page, DENT_BIT_SHIFT)
 

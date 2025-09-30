@@ -173,56 +173,56 @@ static int select_gc_type(struct f2fs_sb_info *sbi, int gc_type)
 {
 	int gc_mode;
 
-	if (gc_type == BG_GC) {
-		if (sbi->am.atgc_enabled)
-			gc_mode = GC_AT;
+	if (gc_type == BG_GC) { //BG_GC模式
+		if (sbi->am.atgc_enabled) // 如果ATGC模式开启
+			gc_mode = GC_AT; // 设置段选择模式为GC_AT
 		else
-			gc_mode = GC_CB;
+			gc_mode = GC_CB; // 设置段选择模式为GC_CB
 	} else {
-		gc_mode = GC_GREEDY;
+		gc_mode = GC_GREEDY; // 设置段选择模式为GC_GREEDY
 	}
 
-	switch (sbi->gc_mode) {
-	case GC_IDLE_CB:
-		gc_mode = GC_CB;
+	switch (sbi->gc_mode) { // 根据sbi的gc_mode设置段选择模式
+	case GC_IDLE_CB: //GC_IDLE_CB模式
+		gc_mode = GC_CB; // 设置段选择模式为GC_CB
 		break;
-	case GC_IDLE_GREEDY:
-	case GC_URGENT_HIGH:
-		gc_mode = GC_GREEDY;
+	case GC_IDLE_GREEDY: //GC_IDLE_GREEDY模式
+	case GC_URGENT_HIGH: //GC_URGENT_HIGH模式
+		gc_mode = GC_GREEDY; // 设置段选择模式为GC_GREEDY
 		break;
 	case GC_IDLE_AT:
-		gc_mode = GC_AT;
+		gc_mode = GC_AT; // 设置段选择模式为GC_AT
 		break;
 	}
 
-	return gc_mode;
+	return gc_mode; // 返回段选择模式
 }
 
 static void select_policy(struct f2fs_sb_info *sbi, int gc_type,
-			int type, struct victim_sel_policy *p)
+			int type, struct victim_sel_policy *p) // 选择段的策略
 {
-	struct dirty_seglist_info *dirty_i = DIRTY_I(sbi);
+	struct dirty_seglist_info *dirty_i = DIRTY_I(sbi); // 获取脏段列表信息
 
-	if (p->alloc_mode == SSR) {
-		p->gc_mode = GC_GREEDY;
-		p->dirty_bitmap = dirty_i->dirty_segmap[type];
+	if (p->alloc_mode == SSR) { //SSR模式
+		p->gc_mode = GC_GREEDY; // 设置段选择模式为GC_GREEDY
+		p->dirty_bitmap = dirty_i->dirty_segmap[type]; // 设置段选择位图
+		p->max_search = dirty_i->nr_dirty[type]; // 设置段选择最大搜索次数
+		p->ofs_unit = 1;
+	} else if (p->alloc_mode == AT_SSR) { //AT_SSR模式
+		p->gc_mode = GC_GREEDY; // 设置段选择模式为GC_GREEDY
+		p->dirty_bitmap = dirty_i->dirty_segmap[type]; 
 		p->max_search = dirty_i->nr_dirty[type];
 		p->ofs_unit = 1;
-	} else if (p->alloc_mode == AT_SSR) {
-		p->gc_mode = GC_GREEDY;
-		p->dirty_bitmap = dirty_i->dirty_segmap[type];
-		p->max_search = dirty_i->nr_dirty[type];
-		p->ofs_unit = 1;
-	} else {
-		p->gc_mode = select_gc_type(sbi, gc_type);
-		p->ofs_unit = sbi->segs_per_sec;
+	} else { //LFS模式
+		p->gc_mode = select_gc_type(sbi, gc_type); // 选择段选择模式
+		p->ofs_unit = sbi->segs_per_sec; // 设置段选择单位为section中segment的个数
 		if (__is_large_section(sbi)) {
-			p->dirty_bitmap = dirty_i->dirty_secmap;
-			p->max_search = count_bits(p->dirty_bitmap,
-						0, MAIN_SECS(sbi));
+			p->dirty_bitmap = dirty_i->dirty_secmap; // 设置段选择位图
+			p->max_search = count_bits(p->dirty_bitmap, 
+						0, MAIN_SECS(sbi)); // 设置段选择最大搜索次数
 		} else {
-			p->dirty_bitmap = dirty_i->dirty_segmap[DIRTY];
-			p->max_search = dirty_i->nr_dirty[DIRTY];
+			p->dirty_bitmap = dirty_i->dirty_segmap[DIRTY]; // 设置段选择位图
+			p->max_search = dirty_i->nr_dirty[DIRTY]; // 设置段选择最大搜索次数
 		}
 	}
 
@@ -230,6 +230,11 @@ static void select_policy(struct f2fs_sb_info *sbi, int gc_type,
 	 * adjust candidates range, should select all dirty segments for
 	 * foreground GC and urgent GC cases.
 	 */
+	 /*调整候选范围，应该选择所有脏段用于前台GC和紧急GC情况*/
+	 /*
+	  * 如果gc_type不是FG_GC，且sbi的gc_mode不是GC_URGENT_HIGH，且p的gc_mode不是GC_AT且p的alloc_mode不是AT_SSR，且p的最大搜索次数大于sbi的最大搜索次数
+	  * 则将p的最大搜索次数设置为sbi的最大搜索次数
+	  */
 	if (gc_type != FG_GC &&
 			(sbi->gc_mode != GC_URGENT_HIGH) &&
 			(p->gc_mode != GC_AT && p->alloc_mode != AT_SSR) &&
@@ -237,31 +242,32 @@ static void select_policy(struct f2fs_sb_info *sbi, int gc_type,
 		p->max_search = sbi->max_victim_search;
 
 	/* let's select beginning hot/small space first in no_heap mode*/
+	/*在no_heap模式下，优先选择热/小空间*/
 	if (test_opt(sbi, NOHEAP) &&
-		(type == CURSEG_HOT_DATA || IS_NODESEG(type)))
-		p->offset = 0;
+		(type == CURSEG_HOT_DATA || IS_NODESEG(type))) // 如果开启NOHEAP（禁用堆式分配策略）且是或热数据或节点段
+		p->offset = 0; // 设置段选择偏移量为0（从头开始搜索段）
 	else
-		p->offset = SIT_I(sbi)->last_victim[p->gc_mode];
+		p->offset = SIT_I(sbi)->last_victim[p->gc_mode]; // 设置段选择偏移量
 }
 
 static unsigned int get_max_cost(struct f2fs_sb_info *sbi,
 				struct victim_sel_policy *p)
 {
 	/* SSR allocates in a segment unit */
-	if (p->alloc_mode == SSR)
-		return sbi->blocks_per_seg;
-	else if (p->alloc_mode == AT_SSR)
-		return UINT_MAX;
+	if (p->alloc_mode == SSR) //SSR模式
+		return sbi->blocks_per_seg; // 返回段选择最大成本
+	else if (p->alloc_mode == AT_SSR) //AT_SSR模式
+		return UINT_MAX; // 返回段选择最大成本
 
 	/* LFS */
-	if (p->gc_mode == GC_GREEDY)
-		return 2 * sbi->blocks_per_seg * p->ofs_unit;
-	else if (p->gc_mode == GC_CB)
-		return UINT_MAX;
-	else if (p->gc_mode == GC_AT)
+	if (p->gc_mode == GC_GREEDY) //GC_GREEDY模式
+		return 2 * sbi->blocks_per_seg * p->ofs_unit; // 返回段选择最大成本
+	else if (p->gc_mode == GC_CB) //GC_CB模式
+		return UINT_MAX; // 返回段选择最大成本
+	else if (p->gc_mode == GC_AT) //GC_AT模式
 		return UINT_MAX;
 	else /* No other gc_mode */
-		return 0;
+		return 0; // 返回段选择最大成本
 }
 
 static unsigned int check_bg_victims(struct f2fs_sb_info *sbi)
@@ -621,29 +627,30 @@ static void release_victim_entry(struct f2fs_sb_info *sbi)
  */
 static int get_victim_by_default(struct f2fs_sb_info *sbi,
 			unsigned int *result, int gc_type, int type,
-			char alloc_mode, unsigned long long age)
+			char alloc_mode, unsigned long long age) // f2fs默认的段选择函数，在GC和SSR时都会调用
 {
-	struct dirty_seglist_info *dirty_i = DIRTY_I(sbi);
-	struct sit_info *sm = SIT_I(sbi);
-	struct victim_sel_policy p;
-	unsigned int secno, last_victim;
-	unsigned int last_segment;
-	unsigned int nsearched;
-	bool is_atgc;
-	int ret = 0;
+	struct dirty_seglist_info *dirty_i = DIRTY_I(sbi); // 获取脏段列表信息
+	struct sit_info *sm = SIT_I(sbi); // 获取段信息
+	struct victim_sel_policy p; // 获取段选择策略
+	unsigned int secno, last_victim; // 获取段号和最后一个段
+	unsigned int last_segment; // 最后一个段
+	unsigned int nsearched; // 搜索次数
+	bool is_atgc; // 是否是ATGC
+	int ret = 0; // 返回值
 
-	mutex_lock(&dirty_i->seglist_lock);
-	last_segment = MAIN_SECS(sbi) * sbi->segs_per_sec;
+	mutex_lock(&dirty_i->seglist_lock); // 锁定脏段列表
+	last_segment = MAIN_SECS(sbi) * sbi->segs_per_sec; //(sbi->total_section) * (sbi->segs_per_sec) = total_seg_num
 
-	p.alloc_mode = alloc_mode;
-	p.age = age;
-	p.age_threshold = sbi->am.age_threshold;
+	p.alloc_mode = alloc_mode; // 获取段分配模式（LFS或AT_SSR）
+	p.age = age; // 获取当前段（segno）年龄
+	p.age_threshold = sbi->am.age_threshold; // 获取sbi的age_threshold
 
 retry:
-	select_policy(sbi, gc_type, type, &p);
+	// 设置策略参数
+	select_policy(sbi, gc_type, type, &p); // 选择段
 	p.min_segno = NULL_SEGNO;
 	p.oldest_age = 0;
-	p.min_cost = get_max_cost(sbi, &p);
+	p.min_cost = get_max_cost(sbi, &p); // 获取段选择最大成本
 
 	is_atgc = (p.gc_mode == GC_AT || p.alloc_mode == AT_SSR);
 	nsearched = 0;
@@ -651,8 +658,11 @@ retry:
 	if (is_atgc)
 		SIT_I(sbi)->dirty_min_mtime = ULLONG_MAX;
 
+		/*已有结果检查：如果 *result 已有值，验证其有效性
+		 *大段优化：对于大段，优先使用缓存的受害者段
+		 *前台 GC 优化：检查后台 GC 的候选段*/
 	if (*result != NULL_SEGNO) {
-		if (!get_valid_blocks(sbi, *result, false)) {
+		if (!get_valid_blocks(sbi, *result, false)) { // 验证段的有效性
 			ret = -ENODATA;
 			goto out;
 		}
@@ -696,6 +706,7 @@ retry:
 		unsigned int unit_no, segno;
 
 		dirty_bitmap = p.dirty_bitmap;
+		// 1. 在脏段位图中找下一个候选段
 		unit_no = find_next_bit(dirty_bitmap,
 				last_segment / p.ofs_unit,
 				p.offset / p.ofs_unit);

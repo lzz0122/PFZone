@@ -19,16 +19,17 @@
 #define F2FS_MIN_META_SEGMENTS	8 /* SB + 2 (CP + SIT + NAT) + SSA */
 
 /* L: Logical segment # in volume, R: Relative segment # in main area */
-#define GET_L2R_SEGNO(free_i, segno)	((segno) - (free_i)->start_segno)
-#define GET_R2L_SEGNO(free_i, segno)	((segno) + (free_i)->start_segno)
+// L: 逻辑段号，R: 相对段号。逻辑段号和相对段号是相对的，逻辑段号是相对于整个卷的段号，相对段号是相对于主区域的段号。free_i->start_segno是主区域的起始段号。
+#define GET_L2R_SEGNO(free_i, segno)	((segno) - (free_i)->start_segno) // 相对段号 = 逻辑段号 - 起始段号
+#define GET_R2L_SEGNO(free_i, segno)	((segno) + (free_i)->start_segno) // 逻辑段号 = 相对段号 + 起始段号
 
-#define IS_DATASEG(t)	((t) <= CURSEG_COLD_DATA)
-#define IS_NODESEG(t)	((t) >= CURSEG_HOT_NODE && (t) <= CURSEG_COLD_NODE)
+#define IS_DATASEG(t)	((t) <= CURSEG_COLD_DATA) // 段类型为数据段 0 1 2
+#define IS_NODESEG(t)	((t) >= CURSEG_HOT_NODE && (t) <= CURSEG_COLD_NODE) // 段类型为节点段 3 4 5
 
 static inline void sanity_check_seg_type(struct f2fs_sb_info *sbi,
-						unsigned short seg_type)
+						unsigned short seg_type) //检查段类型是否合法
 {
-	f2fs_bug_on(sbi, seg_type >= NR_PERSISTENT_LOG);
+	f2fs_bug_on(sbi, seg_type >= NR_PERSISTENT_LOG); // 段类型不能大于NR_PERSISTENT_LOG=6
 }
 
 #define IS_HOT(t)	((t) == CURSEG_HOT_NODE || (t) == CURSEG_HOT_DATA)
@@ -82,11 +83,11 @@ static inline void sanity_check_seg_type(struct f2fs_sb_info *sbi,
 #define SEGMENT_SIZE(sbi)	(1ULL << ((sbi)->log_blocksize +	\
 					(sbi)->log_blocks_per_seg))
 
-#define START_BLOCK(sbi, segno)	(SEG0_BLKADDR(sbi) +			\
-	 (GET_R2L_SEGNO(FREE_I(sbi), segno) << (sbi)->log_blocks_per_seg))
+#define START_BLOCK(sbi, segno)	(SEG0_BLKADDR(sbi) +			\ //计算当前段起始块的地址
+	 (GET_R2L_SEGNO(FREE_I(sbi), segno) << (sbi)->log_blocks_per_seg)) // 当前段起始块的地址 = 段0块地址 + 当前段相对于段0的偏移量 * 每个块的位数
 
-#define NEXT_FREE_BLKADDR(sbi, curseg)					\
-	(START_BLOCK(sbi, (curseg)->segno) + (curseg)->next_blkoff)
+#define NEXT_FREE_BLKADDR(sbi, curseg)					\ //计算当前段中下一个可用块的地址
+	(START_BLOCK(sbi, (curseg)->segno) + (curseg)->next_blkoff) // 当前段中下一个可用块的地址 = 当前段起始块地址 + 当前段中下一个可用块的偏移量
 
 #define GET_SEGOFF_FROM_SEG0(sbi, blk_addr)	((blk_addr) - SEG0_BLKADDR(sbi))
 #define GET_SEGNO_FROM_SEG0(sbi, blk_addr)				\
@@ -94,10 +95,10 @@ static inline void sanity_check_seg_type(struct f2fs_sb_info *sbi,
 #define GET_BLKOFF_FROM_SEG0(sbi, blk_addr)				\
 	(GET_SEGOFF_FROM_SEG0(sbi, blk_addr) & ((sbi)->blocks_per_seg - 1))
 
-#define GET_SEGNO(sbi, blk_addr)					\
+#define GET_SEGNO(sbi, blk_addr)					\ // 根据块地址获取段号
 	((!__is_valid_data_blkaddr(blk_addr)) ?			\
 	NULL_SEGNO : GET_L2R_SEGNO(FREE_I(sbi),			\
-		GET_SEGNO_FROM_SEG0(sbi, blk_addr)))
+		GET_SEGNO_FROM_SEG0(sbi, blk_addr)))     // 根据块地址获取段号 = 根据块地址获取段0偏移量 / 每个块的位数
 #define BLKS_PER_SEC(sbi)					\
 	((sbi)->segs_per_sec * (sbi)->blocks_per_seg)
 #define GET_SEC_FROM_SEG(sbi, segno)				\
@@ -267,12 +268,14 @@ struct sit_info {
 	unsigned int last_victim[MAX_GC_POLICY]; /* last victim segment # */
 };
 
-// 记录每个segment的状态
+// ADD
+// 记录每个segment的状态 
 struct seg_status {
         unsigned short status;  // 当前segment的状态，至少包含：0空闲，1已使用，2写满, 3被GC暂时无法分配作为写入
         unsigned short cur_blkoff; // 当前待写入的blkoff位置，0~max-1是有效的，max代表已经满了，数值上应该是等于curseg->blkoff的
 };
 
+// ADD
 struct random_group {
         int zones[4];
         int last_write_index;  // 使用时用于记录上一个写入的zone，分配时用于计数
@@ -286,6 +289,7 @@ struct free_segmap_info {
 	unsigned long *free_segmap;	/* free segment bitmap */
 	unsigned long *free_secmap;	/* free section bitmap */
 
+        // ADD
         // zone 状态 0表示未使用，1表示已经使用(已经被分配)，2表示被GC但是还没恢复的状态
         unsigned int zone_per_group;
         unsigned int zone_count;
@@ -317,11 +321,13 @@ struct dirty_seglist_info {
 };
 
 /* victim selection function for cleaning and SSR */
+// 块选择函数，用于清理和SSR
 struct victim_selection {
-	int (*get_victim)(struct f2fs_sb_info *, unsigned int *,
+	int (*get_victim)(struct f2fs_sb_info *, unsigned int *, // 获取当前段的下一个段
 					int, int, char, unsigned long long);
 };
 
+// ADD
 // 单次zone写入限制添加
 enum {
   WRITE_LIMIT = 16,
@@ -361,10 +367,10 @@ static inline struct curseg_info *CURSEG_I(struct f2fs_sb_info *sbi, int type)
 }
 
 static inline struct seg_entry *get_seg_entry(struct f2fs_sb_info *sbi,
-						unsigned int segno)
+						unsigned int segno) // 获取段入口
 {
-	struct sit_info *sit_i = SIT_I(sbi);
-	return &sit_i->sentries[segno];
+	struct sit_info *sit_i = SIT_I(sbi); // 获取段信息结构体
+	return &sit_i->sentries[segno]; // 返回段入口
 }
 
 static inline struct sec_entry *get_sec_entry(struct f2fs_sb_info *sbi,
@@ -482,6 +488,7 @@ static inline void __set_inuse(struct f2fs_sb_info *sbi,
 	struct free_segmap_info *free_i = FREE_I(sbi);
 	unsigned int secno = GET_SEC_FROM_SEG(sbi, segno);
 
+		// ADD
         // 第一次分配的时候 干以下工作
         if (free_i->seg_info[segno].status == 0) {
                 set_bit(segno, free_i->free_segmap);
@@ -512,6 +519,7 @@ static inline void __set_test_and_free(struct f2fs_sb_info *sbi,
 	spin_lock(&free_i->segmap_lock);
 	if (test_and_clear_bit(segno, free_i->free_segmap)) {
 		free_i->free_segments++;
+				// ADD
                 // segment 重回状态
                 free_i->seg_info[segno].status = 0;
                 free_i->seg_info[segno].cur_blkoff = 0;
@@ -524,6 +532,7 @@ static inline void __set_test_and_free(struct f2fs_sb_info *sbi,
 			if (test_and_clear_bit(secno, free_i->free_secmap))
                         {
                           free_i->free_sections++;
+						  // ADD
                           // zone 重回状态
 //                          f2fs_info(sbi, "zone %d free, status from %d to %d", secno, free_i->zone_status[secno], 0);
                           free_i->zone_status[secno] = 0;
@@ -835,22 +844,22 @@ static inline void set_to_next_sit(struct sit_info *sit_i, unsigned int start)
 }
 
 static inline unsigned long long get_mtime(struct f2fs_sb_info *sbi,
-						bool base_time)
+						bool base_time) // 基于挂载时间获取当前时间（get_mtime(false) ≈ 已挂载时间累计 + 本次开机到现在的秒数差）
 {
 	struct sit_info *sit_i = SIT_I(sbi);
-	time64_t diff, now = ktime_get_boottime_seconds();
+	time64_t diff, now = ktime_get_boottime_seconds(); // 获取当前时间
 
 	if (now >= sit_i->mounted_time)
-		return sit_i->elapsed_time + now - sit_i->mounted_time;
+		return sit_i->elapsed_time + now - sit_i->mounted_time; // 如果当前时间大于挂载时间，则返回当前时间
 
 	/* system time is set to the past */
 	if (!base_time) {
-		diff = sit_i->mounted_time - now;
+		diff = sit_i->mounted_time - now; // 如果当前时间小于挂载时间，则返回挂载时间
 		if (sit_i->elapsed_time >= diff)
-			return sit_i->elapsed_time - diff;
+			return sit_i->elapsed_time - diff; // 如果当前时间大于挂载时间，则返回挂载时间
 		return 0;
 	}
-	return sit_i->elapsed_time;
+	return sit_i->elapsed_time; // 如果当前时间小于挂载时间，则返回挂载时间
 }
 
 static inline void set_summary(struct f2fs_summary *sum, nid_t nid,
